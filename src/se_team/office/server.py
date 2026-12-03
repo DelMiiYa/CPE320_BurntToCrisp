@@ -21,6 +21,7 @@ from se_team.crew.runtime import (
     get_backend,
     inspect_provider,
 )
+from se_team.tools import profile
 from .manager import OfficeRunner, source_files
 from .preview import PreviewManager
 from .store import Store
@@ -225,7 +226,7 @@ def create_app(root: Path | str = 'workspace/office', *, start_worker=True, max_
             raise HTTPException(409, 'ยังไม่มีเว็บ ส่งงานให้หัวหน้าก่อนครับ')
         revision = store.revision(project_id, revision_id)
         source = store.revision_dir(revision)
-        inspectable_failure = revision['status'] in {'failed', 'cancelled', 'interrupted'} and (source / 'frontend/index.html').is_file() and (source / 'backend/main.py').is_file()
+        inspectable_failure = revision['status'] in {'failed', 'cancelled', 'interrupted'} and profile.has_source(source)
         if revision['status'] not in {'approved', 'needs_attention'} and not inspectable_failure:
             raise HTTPException(409, 'ยังไม่มีเว็บที่พร้อมเปิด')
         try:

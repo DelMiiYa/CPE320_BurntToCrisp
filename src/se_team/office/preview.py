@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -11,7 +12,10 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import urlopen
+
+from se_team.tools import profile
 
 
 class PreviewManager:
@@ -56,29 +60,45 @@ class PreviewManager:
             log_path = source / 'preview.log'
             self.log = log_path.open('w', encoding='utf-8')
             env = os.environ.copy()
-            env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2])
-            data_dir = source / 'data'
-            data_dir.mkdir(parents=True, exist_ok=True)
-            env['APP_DATA_DIR'] = str(data_dir)
-            env['PYTHONDONTWRITEBYTECODE'] = '1'
-            self.process = subprocess.Popen([sys.executable, '-m', 'se_team.office.preview', '--source', str(source), '--port', str(port)],
-                                            cwd=source, env=env, stdout=self.log, stderr=self.log,
+            nextjs = profile.detect(source) == profile.NEXTJS
+            if nextjs:
+                node = shutil.which('node')
+                next_bin = source / 'node_modules' / 'next' / 'dist' / 'bin' / 'next'
+                if not node or not next_bin.is_file():
+                    self.stop()
+                    raise RuntimeError('เปิดเว็บไม่สำเร็จ: ยังไม่ได้ติดตั้ง Node.js หรือ dependencies ให้รัน npm ci ในโฟลเดอร์เว็บก่อน')
+                env['NEXT_TELEMETRY_DISABLED'] = '1'
+                env['OFFICE_PREVIEW'] = '1'
+                command, attempts = [node, str(next_bin), 'dev', '-H', '127.0.0.1', '-p', str(port)], 900
+            else:
+                env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2])
+                data_dir = source / 'data'
+                data_dir.mkdir(parents=True, exist_ok=True)
+                env['APP_DATA_DIR'] = str(data_dir)
+                env['PYTHONDONTWRITEBYTECODE'] = '1'
+                command = [sys.executable, '-m', 'se_team.office.preview', '--source', str(source), '--port', str(port)]
+                attempts = 100
+            self.process = subprocess.Popen(command, cwd=source, env=env, stdout=self.log, stderr=self.log,
                                             start_new_session=os.name != 'nt')
             self.current = {'project_id': project_id, 'revision_id': revision_id, 'url': f'http://127.0.0.1:{port}/'}
-            for _ in range(100):
+            for _ in range(attempts):
                 if self.process.poll() is not None:
                     error = log_path.read_text(encoding='utf-8')[-2000:]
                     self.stop()
                     raise RuntimeError(f'เปิดเว็บไม่สำเร็จ: {error}')
                 try:
-                    with urlopen(self.current['url'], timeout=.25) as response:
+                    with urlopen(self.current['url'], timeout=.25 if not nextjs else 5) as response:
                         if response.status == 200:
                             return self.status()
+                except HTTPError:
+                    # Next.js answering at all (even 4xx/5xx from missing Supabase keys) means the server is up.
+                    if nextjs:
+                        return self.status()
                 except OSError:
                     pass
                 time.sleep(.1)
             self.stop()
-            raise RuntimeError('เว็บยังไม่พร้อมหลังจากรอ 10 วินาที ดู startup instructions ในประวัติงาน')
+            raise RuntimeError('เว็บยังไม่พร้อมหลังจากรอ ' + ('90' if nextjs else '10') + ' วินาที ดู startup instructions ในประวัติงาน')
 
 
 def create_preview(source: Path):

@@ -6,17 +6,31 @@ from se_team.crew.performance import (
     EditDecision, apply_bundle, compact_history, compact_spec, dumps,
     obtain_bundle, resolve_edit_plan, source_map, source_scope,
 )
+from se_team.tools import profile
 from se_team.models import BugReport, FinalSignOff, QAReport, RePromptPackage
 
 
 def supervisor(job, config, decision_type, instruction, previous, history, sandbox):
     if previous:
-        edit = job('orchestrator', 'supervisor_edit_task', {
+        values = {
             'instruction': instruction, 'conversation': compact_history(history, instruction),
             'current_spec': dumps(compact_spec(previous)),
-        }, EditDecision, sandbox)
-        if not edit.contract_changes_required or edit.action == 'reply':
-            decision = resolve_edit_plan(previous, edit)
+        }
+        for attempt in range(2):
+            check_cancelled()
+            edit = job('orchestrator', 'supervisor_edit_task', values, EditDecision, sandbox)
+            if edit.contract_changes_required and edit.action != 'reply':
+                break
+            try:
+                decision = resolve_edit_plan(previous, edit)
+            except ValueError as exc:
+                if attempt:
+                    raise ValueError('หัวหน้า Agent ส่งแผนแบ่งงานไม่ครบ แม้ลองแก้แผนใหม่แล้ว: ' + str(exc)) from exc
+                emit('plan.retry', reason=str(exc))
+                values = {**values, 'instruction': instruction + '\nPlanning correction: ' + str(exc)
+                          + '. Return a corrected EditDecision with work orders for the affected specialists; '
+                          'use action=reply only when no implementation is requested.'}
+                continue
             sandbox.edit_plan = edit
             sandbox.verification = decision.verification
             return decision
@@ -44,7 +58,8 @@ def build(job, spec, sandbox, owner, extra=None):
               'api_contract_summary': dumps([e.model_dump(exclude_none=True) for e in spec.api_contract]),
               'data_schema_summary': dumps([d.model_dump() for d in spec.data_schemas]) if owner=='backend' else '[]',
               'shared_requirements': dumps({'scope':spec.task_scope[:1600], 'acceptance':spec.acceptance_criteria})}
-    paths = order.files_to_produce or [p for p in source_map(sandbox) if p.startswith(owner+'/')]
+    kind = profile.detect(sandbox.base_dir)
+    paths = order.files_to_produce or [p for p in source_map(sandbox) if profile.owner_of(kind, p) == owner]
     bundle = obtain_bundle(job, f'{owner}_specialist', f'{owner}_build_task', values, sandbox, paths)
     try:
         apply_bundle(bundle, owner, sandbox)
@@ -57,7 +72,8 @@ def build(job, spec, sandbox, owner, extra=None):
 
 def qa(job, spec, sandbox, round_number):
     regression = getattr(sandbox, 'verification', 'full') == 'regression'
-    has_tests = any(p.startswith('tests/') and p.endswith('.py') for p in source_map(sandbox))
+    kind = profile.detect(sandbox.base_dir)
+    has_tests = any(profile.is_test_file(kind, p) for p in source_map(sandbox))
     if not has_tests or (not regression and round_number == 1):
         values = {'qa_guidance': spec.qa_guidance[:5000]+'\nAcceptance criteria:\n'+dumps(spec.acceptance_criteria),
                   'api_contract_summary': dumps([e.model_dump(exclude_none=True) for e in spec.api_contract])}

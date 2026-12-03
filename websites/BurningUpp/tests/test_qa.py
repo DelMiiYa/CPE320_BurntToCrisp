@@ -452,7 +452,10 @@ def test_shared_followups_persistence_private_history_assessment(env):
                 for suffix in ('/members', '/dashboard', '/followups'):
                     assert_public((await req(c[role], 'GET', root + suffix)).json())
             assessment = (await req(c['member'], 'GET', '/api/assessment')).json()
-            assert assessment == {'status': 'pending_rules', 'message': 'รอกำหนดกติกาการประเมิน ยังไม่มีการคำนวณคะแนน burnout'}
+            assert assessment['status'] == 'pending_validation'
+            assert assessment['validation_status'] == 'pending_validation'
+            assert len(assessment['questions']) == 12 and len(assessment['scale']) == 5
+            assert 'ไม่ใช่การวินิจฉัยทางการแพทย์' in assessment['disclaimer']
             isolated = module.create_app(app.state.db_path.parent / 'separate')
             isolated.state.clock = lambda: clock[0]
             async with client(isolated) as stranger:

@@ -29,6 +29,9 @@ websites/BurningUpp/*
 !websites/BurningUpp/frontend/
 !websites/BurningUpp/backend/
 !websites/BurningUpp/tests/
+!websites/BurningUpp/supabase/
+!websites/BurningUpp/.env.example
+!websites/BurningUpp-next/
 
 # Runtime data and local account information, including inside a shared website
 **/data/
@@ -53,3 +56,13 @@ build/
 # OS artifacts
 .DS_Store
 Thumbs.db
+
+# Next.js website profile (sources are tracked, build output and secrets are not)
+**/node_modules/
+**/.next/
+*.tsbuildinfo
+next-env.d.ts
+
+# Demo recordings/outputs and nested clone under legacy tests
+**/demo-output/
+websites/BurningUpp/tests/BurningUpp/

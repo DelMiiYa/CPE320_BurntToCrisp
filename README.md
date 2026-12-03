@@ -7,16 +7,18 @@ Backend และ QA แล้วตรวจรับผล ระบบใช�
 
 ## ให้เพื่อนเริ่มทำต่อ
 
-Repository นี้มีทั้งตัว Agent Office และซอร์สเว็บปัจจุบันใน `websites/BurningUpp/`
+Repository นี้มีทั้งตัว Agent Office และซอร์สเว็บปัจจุบัน (Next.js + Supabase) ใน `websites/BurningUpp-next/`
+เว็บ FastAPI รุ่นเดิมใน `websites/BurningUpp/` เลิกใช้แล้ว แต่ยังเก็บไว้ ไม่ถูกลบ
 ใช้ **Python 3.12** และติดตั้ง **uv** ก่อน (https://docs.astral.sh/uv/getting-started/installation/)
-Node.js 22 ใช้ตรวจ JavaScript ส่วนการเปิดเว็บไม่ต้องใช้ npm
+Node.js 22 ใช้ติดตั้ง dependencies (`npm ci`) รัน `next dev` และ Vitest ของเว็บ
 
 ```sh
 git clone --branch test https://github.com/DelMiiYa/CPE320_BurntToCrisp.git
 cd CPE320_BurntToCrisp
 uv sync --locked
 cp .env.example .env
-uv run --locked se-office --import-website websites/BurningUpp
+cd websites/BurningUpp-next && npm ci && cp .env.example .env.local && cd ../..   # ใส่ค่า Supabase ใน .env.local
+uv run --locked se-office --import-website websites/BurningUpp-next
 ```
 
 เปิด http://127.0.0.1:8787 เลือก BurningUpp แล้วเปิด “เว็บของคุณ” หรือสั่งหัวหน้าแก้ต่อ
@@ -38,12 +40,12 @@ uv run --locked python scripts/check.py --all
 เปิดเฉพาะ BurningUpp โดยไม่ใช้ Agent:
 
 ```sh
-uv run --locked python -m se_team.office.preview --source websites/BurningUpp --port 8788
+cd websites/BurningUpp-next && npm run dev
 ```
 
-เปิด http://127.0.0.1:8788 แล้วสร้างบัญชี/องค์กรใหม่
+เปิด http://localhost:3000 แล้วสร้างบัญชี/องค์กรใหม่ (ข้อมูลอยู่ใน Supabase ตามค่าใน `.env.local`)
 ข้อมูลบัญชี ฐานข้อมูล แชต และไฟล์ล็อกอินไม่ติดไปกับ repository
-อ่าน [คู่มือส่งต่องาน](docs/handoff.md) และ [สถานะเว็บ/งานค้าง](websites/BurningUpp/README.md) ก่อนแก้ต่อ
+อ่าน [คู่มือส่งต่องาน](docs/handoff.md) และ [สถานะเว็บ/งานค้าง](websites/BurningUpp-next/README.md) ก่อนแก้ต่อ
 
 ## เปิด Agent Office (แนะนำ)
 
@@ -79,22 +81,26 @@ PYTHONPATH=src .venv/bin/python -m se_team.office
 ความต่อเนื่องมาจากข้อมูลโปรเจกต์ที่เก็บไว้ ไม่ได้อาศัยให้โปรเซสโมเดลเปิดค้างตลอดเวลา
 
 ประวัติบันทึกถาวรที่ `workspace/office/office.sqlite3`
-เว็บแต่ละโปรเจกต์อยู่ในโฟลเดอร์อ่านง่ายใกล้ราก เช่น `websites/BurningUpp/`
+เว็บแต่ละโปรเจกต์อยู่ในโฟลเดอร์อ่านง่ายใกล้ราก เช่น `websites/BurningUpp-next/`
 ทุกคำสั่งแก้ไฟล์ในโฟลเดอร์เดิม ไม่สร้างสำเนาเว็บหรือโฟลเดอร์รอบใหม่
 
 ```text
-websites/BurningUpp/
-├── frontend/       หน้าเว็บ
-├── backend/        ระบบข้อมูล
-├── tests/          ชุดทดสอบปัจจุบัน
-├── data/           ข้อมูลที่ใช้จริง
+websites/BurningUpp-next/
+├── src/app/        หน้าเว็บ (Frontend)
+├── src/components/ ส่วนประกอบ UI (Frontend)
+├── src/lib/        ตรรกะและการเชื่อม Supabase (Backend)
+├── supabase/       migrations ฐานข้อมูล (Backend)
+├── src/__tests__/  Vitest ของ QA (unit test เท่านั้น)
+├── .env.local      ค่า Supabase ของคุณ (ไม่ติด Git, Agent ไม่เห็น)
 └── preview.log     ข้อความจากการเปิดเว็บครั้งล่าสุด
 ```
+QA ของ Office รันเฉพาะ unit test (`vitest run`) ไม่รวม `*.integration.test.*` และไม่ส่งค่า Supabase เข้าไป
+ชุดทดสอบ Supabase จริงให้รันเองด้วย `npm test` ในโฟลเดอร์เว็บ
 
 Office เก็บแชต คำสั่ง รายชื่อไฟล์ที่เปลี่ยน จำนวนบรรทัด และผลตรวจแบบสั้น
 ไม่เก็บโค้ดหรือผลทดสอบเต็มย้อนหลัง จึงเปิดหรือย้อนเว็บเวอร์ชันเก่าจาก log ไม่ได้
 หากงานล้มเหลว ไฟล์ที่แก้ไปแล้วจะยังอยู่ในโฟลเดอร์หลัก ให้สั่งหัวหน้าทำต่อได้
-Backend ใช้ `APP_DATA_DIR` ที่ชี้มายัง `data/` ส่วน QA ใช้ข้อมูลชั่วคราวแยกกัน
+เว็บ Next.js เก็บข้อมูลใน Supabase (เว็บ FastAPI เดิมใช้ `APP_DATA_DIR`/`data/`)
 เมื่อเปิด Office ที่มีข้อมูลแบบเก่า ระบบจะย้ายเว็บล่าสุดกับข้อมูลเดิม
 ตรวจว่าไฟล์ตรงกัน แล้วลบสำเนาเว็บเก่า พร้อมย่อบันทึกเดิมให้สั้นลง
 

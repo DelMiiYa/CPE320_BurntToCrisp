@@ -241,5 +241,9 @@ supervisor_edit_task:
     schema must change; the host will obtain a complete updated contract in that case.
     Set verification=regression ONLY for cosmetic/style/copy changes without new behavior.
     Use full for authentication, data, calculations, interaction changes, and new features.
-    Record genuinely new requirements in acceptance_additions. QA alone requests verification.
+    Record genuinely new requirements in acceptance_additions. Assign each affected builder
+    (frontend/backend) once. The host automatically runs QA after all builders finish;
+    do not add QA just to schedule that normal phase. A QA-only work order requests
+    verification without production changes. Any explicit QA instructions are preserved
+    for that later phase, never run in parallel with production edits.
   expected_output: A compact EditDecision; concise message and work orders, no source code.

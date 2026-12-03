@@ -140,7 +140,27 @@ def test_team_authorization_privacy_and_followup_scope(backend):
             assert (await a.patch(root + '/followups/' + str(task['id']),
                                   json={'action': 'Support offered', 'status': 'done'})).json()['status'] == 'done'
             assert (await a.post(root + '/followups', json={'subject_user_id': 99999, 'action': 'X'})).status_code == 404
-            assert (await b.get('/api/assessment')).json()['status'] == 'pending_rules'
+            ass_get = (await b.get('/api/assessment')).json()
+            assert len(ass_get['questions']) == 12
+            assert len(ass_get['scale']) == 5
+            assert ass_get['latest'] is None
+            assert (await b.post('/api/assessment', json={'answers': [1] * 11})).status_code == 422
+            assert (await b.post('/api/assessment', json={'answers': [1] * 13})).status_code == 422
+            assert (await b.post('/api/assessment', json={'answers': [5] + [1] * 11})).status_code == 422
+            assert (await b.post('/api/assessment', json={'answers': [-1] + [1] * 11})).status_code == 422
+            assert (await b.post('/api/assessment', json={'answers': ['1'] + [1] * 11})).status_code == 422
+            ass_post = await b.post('/api/assessment', json={'answers': [3, 3, 2, 2, 2, 2, 1, 1, 0, 0, 0, 0]})
+            assert ass_post.status_code == 201
+            res = ass_post.json()
+            assert res['exhaustion_score'] == 2.5
+            assert res['cynicism_score'] == 1.5
+            assert res['inefficacy_score'] == 0.0
+            assert res['score'] == 1.33
+            assert res['risk_level'] == 'low'
+            assert (await b.get('/api/assessment')).json()['latest']['id'] == res['id']
+            hist = (await b.get('/api/assessment/history')).json()
+            assert len(hist['history']) == 1
+            assert hist['history'][0]['id'] == res['id']
     run(scenario())
 
 
@@ -224,4 +244,59 @@ def test_static_routes_when_frontend_present(backend):
                     assert r.status_code == 404
             r = await c.get('/api/nonexistent')
             assert r.status_code == 404 and r.json() == {'detail': 'Not Found'}
+    run(scenario())
+
+
+def test_dashboard_burnout_summary_anonymity_and_aggregation(backend):
+    module, app, clock = backend
+
+    async def scenario():
+        async with client(app) as o, client(app) as m1, client(app) as m2, client(app) as m3:
+            await owner(o)
+            t = await team(o, 'Assessment Team')
+            code = t['join_code']
+            await member(m1, code, 'm1@example.com')
+            await member(m2, code, 'm2@example.com')
+            await member(m3, code, 'm3@example.com')
+
+            # Initially 4 members (owner + 3 members), 0 assessed -> insufficient_data
+            dash = (await o.get(f"/api/teams/{t['id']}/dashboard")).json()
+            assert dash['burnout_summary']['status'] == 'insufficient_data'
+            assert dash['burnout_summary']['total_assessed'] == 0
+            assert 'ต้องมีสมาชิกทำแบบประเมินอย่างน้อย 3 คน' in dash['burnout_summary']['message']
+            assert 'risk_distribution' not in dash['burnout_summary']
+            assert 'average_score' not in dash['burnout_summary']
+
+            # 1 member assessed -> insufficient_data
+            await m1.post('/api/assessment', json={'answers': [0] * 12})
+            dash = (await o.get(f"/api/teams/{t['id']}/dashboard")).json()
+            assert dash['burnout_summary']['status'] == 'insufficient_data'
+            assert dash['burnout_summary']['total_assessed'] == 1
+
+            # 2 members assessed -> insufficient_data
+            await m2.post('/api/assessment', json={'answers': [2] * 12})
+            dash = (await o.get(f"/api/teams/{t['id']}/dashboard")).json()
+            assert dash['burnout_summary']['status'] == 'insufficient_data'
+            assert dash['burnout_summary']['total_assessed'] == 2
+
+            # 3 members assessed -> available
+            await m3.post('/api/assessment', json={'answers': [4] * 12})
+            dash = (await o.get(f"/api/teams/{t['id']}/dashboard")).json()
+            bs = dash['burnout_summary']
+            assert bs['status'] == 'available'
+            assert bs['total_assessed'] == 3
+            assert bs['participation_rate'] == 75.0
+            assert bs['average_score'] == 2.0
+            assert bs['team_risk_level'] == 'moderate'
+            assert bs['risk_distribution'] == {'low': 1, 'moderate': 1, 'high': 1}
+            assert bs['subscale_averages'] == {'exhaustion': 2.0, 'cynicism': 2.0, 'inefficacy': 2.0}
+
+            # Member 1 retakes assessment (updates latest assessment)
+            await m1.post('/api/assessment', json={'answers': [4] * 12})
+            dash = (await o.get(f"/api/teams/{t['id']}/dashboard")).json()
+            bs2 = dash['burnout_summary']
+            assert bs2['total_assessed'] == 3
+            assert bs2['average_score'] == 3.33
+            assert bs2['team_risk_level'] == 'high'
+            assert bs2['risk_distribution'] == {'low': 0, 'moderate': 1, 'high': 2}
     run(scenario())

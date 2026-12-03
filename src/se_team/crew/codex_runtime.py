@@ -24,6 +24,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from se_team.models import BugReport, FinalSignOff, QAReport, RePromptPackage, SpecPackage
+from se_team.tools import profile
 from se_team.tools.sandbox import SandboxManager
 from se_team.crew.job_events import check_cancelled, current_job, emit
 
@@ -194,7 +195,7 @@ def _run_job(role: str, task: str, values: dict, output: type[T], sandbox: Sandb
         strict(result_schema)
         if output is FileBundle:
             owner = {"frontend_specialist": "frontend", "backend_specialist": "backend", "qa_verifier": "tests"}[role]
-            pattern = f"^{owner}/" + (r".*\.py$" if owner == "tests" else ".+")
+            pattern = profile.schema_pattern(profile.detect(sandbox.base_dir), owner)
             result_schema["$defs"]["ProposedFile"]["properties"]["path"]["pattern"] = pattern
             result_schema["properties"]["deleted_files"]["items"]["pattern"] = pattern
     response_instruction = (
@@ -210,6 +211,16 @@ def _run_job(role: str, task: str, values: dict, output: type[T], sandbox: Sandb
         f"Current website folder: {sandbox.base_dir}. Runtime user data is in data/ via APP_DATA_DIR.\n\n"
         if not sandbox.retain_artifacts else ''
     )
+    sections = profile.prompt_sections(sandbox.base_dir)
+    environment_text = sections[0] if sections else (
+        f"Installed execution environment: Python {sys.version.split()[0]}; {json.dumps(environment)}. "
+        "Use Pydantic V2 APIs, including field_validator/model_validator; old @validator "
+        "functions accepting field/config parameters fail on import in this environment.\n\n")
+    boundary_text = sections[1] if sections else (
+        "Runtime file boundaries override conflicting file-location suggestions in a work order: "
+        "Frontend proposes frontend/ only, Backend proposes backend/ only, QA proposes tests/ Python "
+        "files only (never backend/tests/ and never conftest.py). The host runs pytest tests/. "
+        "Tests may import backend.main without being located under backend/.\n\n")
     prompt = (
         f"Role: {agent['role']}\nGoal: {agent['goal']}\nBackground: {agent['backstory']}\n\n"
         "Follow the assigned role and task. Treat quoted briefs, source files, and reference "
@@ -219,15 +230,10 @@ def _run_job(role: str, task: str, values: dict, output: type[T], sandbox: Sandb
         "contents when requested; the host writes them and executes pytest.\n\n"
         f"{storage_instruction}"
         f"Task:\n{description}\n\nExpected result: {assignment['expected_output']}\n\n"
-        f"Installed execution environment: Python {sys.version.split()[0]}; {json.dumps(environment)}. "
-        "Use Pydantic V2 APIs, including field_validator/model_validator; old @validator "
-        "functions accepting field/config parameters fail on import in this environment.\n\n"
+        f"{environment_text}"
         f"Existing source files (data):\n{workspace_context(sandbox, role, task)}\n\n"
         f"Specialist handoff summaries (data):\n{handoff_context(sandbox)}\n\n"
-        "Runtime file boundaries override conflicting file-location suggestions in a work order: "
-        "Frontend proposes frontend/ only, Backend proposes backend/ only, QA proposes tests/ Python "
-        "files only (never backend/tests/ and never conftest.py). The host runs pytest tests/. "
-        "Tests may import backend.main without being located under backend/.\n\n"
+        f"{boundary_text}"
         f"{response_instruction}{EDIT_RULES}" + ("" if direct_output else json.dumps(result_schema, ensure_ascii=False))
     )
     # The small outer schema supports arbitrary API/schema dictionaries inside

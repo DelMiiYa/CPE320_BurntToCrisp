@@ -89,6 +89,74 @@ def test_edit_planner_returns_small_work_order_and_preserves_exact_contract(tmp_
     assert spec.frontend_prompt.instructions!=decision.spec.frontend_prompt.instructions
 
 
+@pytest.mark.parametrize('runtime', [agy, codex])
+def test_language_plan_with_qa_is_scheduled_after_builder(tmp_path, runtime):
+    box = SandboxManager(tmp_path)
+    spec = make_dummy_spec('x')
+    original = spec.model_dump()
+    edit = EditDecision(message='เพิ่มภาษาไทยและอังกฤษ', action='build', verification='regression',
+        work_orders=[
+            WorkOrder(owner='frontend', instructions='Add TH/EN switch', files=['frontend/app.js']),
+            WorkOrder(owner='qa', instructions='Verify switching language and persistence', files=['tests/test_i18n.py']),
+        ])
+    decision = supervisor(lambda *args: edit, None, runtime.SupervisorDecision,
+                          'เพิ่มระบบเปลี่ยนภาษา', spec, [], box)
+    assert decision.target_agents == ['frontend']
+    assert decision.spec.frontend_prompt.instructions == 'Add TH/EN switch'
+    assert 'Verify switching language and persistence' in decision.spec.qa_guidance
+    assert 'tests/test_i18n.py' in decision.spec.qa_guidance
+    assert spec.qa_guidance in decision.spec.qa_guidance
+    assert box.verification == 'full'
+    assert spec.model_dump() == original
+    assert decision.spec.api_contract == spec.api_contract
+    assert decision.spec.data_schemas == spec.data_schemas
+
+
+def test_split_work_orders_preserve_all_instructions_and_unique_files(tmp_path):
+    spec = make_dummy_spec('x')
+    edit = EditDecision(message='plan', action='build', work_orders=[
+        WorkOrder(owner='frontend', instructions='Add switch', files=['frontend/app.js']),
+        WorkOrder(owner='frontend', instructions='Style switch', files=['frontend/app.js', 'frontend/styles.css']),
+        WorkOrder(owner='backend', instructions='Update API', files=['backend/main.py']),
+    ])
+    decision = codex.resolve_edit_plan(spec, edit)
+    assert decision.target_agents == ['frontend', 'backend']
+    assert decision.spec.frontend_prompt.instructions == 'Add switch\n\nStyle switch'
+    assert decision.spec.frontend_prompt.files_to_produce == ['frontend/app.js', 'frontend/styles.css']
+    assert decision.spec.backend_prompt.instructions == 'Update API'
+
+
+def test_qa_only_plan_remains_verification_only(tmp_path):
+    spec = make_dummy_spec('x')
+    edit = EditDecision(message='verify', action='build', work_orders=[
+        WorkOrder(owner='qa', instructions='Verify keyboard interaction')])
+    decision = codex.resolve_edit_plan(spec, edit)
+    assert decision.target_agents == ['qa']
+    assert decision.spec.frontend_prompt == spec.frontend_prompt
+    assert decision.spec.backend_prompt == spec.backend_prompt
+    assert 'Verify keyboard interaction' in decision.spec.qa_guidance
+
+
+@pytest.mark.parametrize('valid_second', [True, False])
+def test_empty_build_plan_gets_one_correction_attempt(tmp_path, valid_second):
+    box = SandboxManager(tmp_path)
+    calls = []
+    def job(role, task, values, output, sandbox):
+        calls.append(values)
+        orders = [WorkOrder(owner='frontend', instructions='Add switch')] if valid_second and len(calls) == 2 else []
+        return EditDecision(message='plan', action='build', work_orders=orders)
+    if valid_second:
+        decision = supervisor(job, None, codex.SupervisorDecision, 'เพิ่มภาษา', make_dummy_spec('x'), [], box)
+        assert decision.target_agents == ['frontend']
+    else:
+        with pytest.raises(ValueError, match='แม้ลองแก้แผนใหม่แล้ว'):
+            supervisor(job, None, codex.SupervisorDecision, 'เพิ่มภาษา', make_dummy_spec('x'), [], box)
+    assert len(calls) == 2
+    assert 'Planning correction:' not in calls[0]['instruction']
+    assert 'Planning correction:' in calls[1]['instruction']
+    assert 'เพิ่มภาษา' in calls[1]['instruction']
+
+
 def test_source_retrieval_is_bounded_and_does_not_apply_partial_response(tmp_path):
     box=SandboxManager(tmp_path)
     box.write_file('frontend/app.js','const x=1')

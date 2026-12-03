@@ -17,6 +17,7 @@ from se_team.crew.runtime import (
 )
 from se_team.crew.job_events import JobCancelled, bind_job, check_cancelled
 from se_team.models import SpecPackage, FinalSignOff
+from se_team.tools import profile
 from se_team.tools.sandbox import SandboxManager
 from .store import Store, now, uid
 
@@ -35,11 +36,9 @@ def source_files(root: Path) -> dict[str, str]:
     if not root.exists():
         return files
     box = SandboxManager(root)
+    kind = profile.detect(root)
     for name in box.list_files():
-        path = Path(name)
-        if path.parts[0] not in {'frontend', 'backend', 'tests'} or any(part.startswith('.') or part == '__pycache__' for part in path.parts):
-            continue
-        if path.suffix not in {'.html', '.js', '.css', '.py', '.json', '.md', '.txt', '.svg'}:
+        if not profile.is_source(kind, name):
             continue
         target = box.validate_path(name)
         if target.stat().st_size <= 500_000:
@@ -206,7 +205,8 @@ class OfficeRunner:
             build(decision.target_agents)
             # A model cannot mark backend or test modifications as a cosmetic edit.
             changed_now = changes_between(baseline, sandbox.base_dir)
-            if any(not c['path'].startswith('frontend/') or not c['path'].endswith(('.css', '.html', '.svg')) for c in changed_now):
+            kind = profile.detect(sandbox.base_dir)
+            if any(not profile.is_cosmetic(kind, c['path']) for c in changed_now):
                 sandbox.verification = 'full'
             qa_report = None
             signoff = None
@@ -239,7 +239,7 @@ class OfficeRunner:
             prefix = "ปรับเว็บหลักเรียบร้อยและผ่านการตรวจรับแล้วครับ" if status == 'approved' else "ปรับเว็บหลักเรียบร้อย แต่ยังมีจุดที่ต้องตรวจหรือแก้ครับ"
             self.store.message(project_id, 'assistant', f'{prefix}\n\n{note}\n\nเปลี่ยนไฟล์ {len(changes)} ไฟล์ ดูรายละเอียดได้ที่บันทึกงาน และส่งสิ่งที่อยากปรับต่อได้เลยครับ', command['id'])
             self._finish(command, revision, status)
-            if self.preview and (sandbox.base_dir / 'frontend' / 'index.html').is_file():
+            if self.preview and profile.previewable(sandbox.base_dir):
                 try:
                     self.preview.start(project_id, revision_id, sandbox.base_dir)
                     self.store.event(project_id, 'preview.ready', {'revision_id': revision_id}, revision_id)

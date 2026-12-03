@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from se_team.models import SpecPackage
+from se_team.tools import profile
 from .store import Store, now, uid
 
 
@@ -12,7 +13,9 @@ def import_website(store: Store, source: Path) -> dict:
     source = Path(source).resolve()
     if source.parent != store.websites_root:
         raise ValueError(f'Website must be directly inside {store.websites_root}')
-    for name in ('frontend/index.html', 'backend/main.py', 'project-spec.json'):
+    required = ('package.json', 'src/app/layout.tsx', 'project-spec.json') if profile.detect(source) == profile.NEXTJS \
+        else ('frontend/index.html', 'backend/main.py', 'project-spec.json')
+    for name in required:
         path = source / name
         if not path.is_file() or not path.resolve().is_relative_to(source):
             raise ValueError(f'Website source is missing or unsafe: {name}')

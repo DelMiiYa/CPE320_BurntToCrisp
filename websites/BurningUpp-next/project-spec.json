@@ -1,0 +1,130 @@
+{
+  "project_name": "BurningUpp (Next.js)",
+  "brief_summary": "Multi-tenant SaaS สำหรับติดตามสุขภาวะทางใจและสมดุลการทำงานของทีม: Daily Mood Check-in, Periodic Burnout Assessment (ยังไม่ผ่านการตรวจสอบทางคลินิก) และสรุปแนวโน้มระดับทีมอย่างปลอดภัย สร้างด้วย Next.js 15 (App Router) + React 19 + TypeScript + Tailwind CSS v4 + Supabase (PostgreSQL, Auth, RLS)",
+  "task_scope": "In scope: workspace/team/invitation management, daily mood check-in และประวัติส่วนตัว, assessment และผลสรุประดับทีมตาม min group size, รายงานรายเดือน, follow-ups, consent/export/ลบบัญชี. Out of scope: การวินิจฉัยทางการแพทย์, ระบบชำระเงินจริง. Stack: Next.js + Supabase; ไม่มี FastAPI/SQLite. หมายเหตุ: ซอร์สอยู่ใน src/ (หน้าเว็บ src/app, ส่วนประกอบ src/components, ตรรกะ src/lib) และ supabase/migrations",
+  "acceptance_criteria": [
+    "Workspace เป็นขอบเขตแยกข้อมูลหลักด้วย PostgreSQL Row Level Security; ผู้ใช้ไม่เห็นข้อมูลของ workspace อื่น",
+    "private_note ใน mood_entries และคำตอบรายข้อของ assessment อ่านได้เฉพาะเจ้าของข้อมูล; หัวหน้าทีมและผู้ดูแลแพลตฟอร์มไม่เห็น",
+    "ผลสรุป assessment ระดับทีมแสดงเมื่อมีผู้ตอบถึงเกณฑ์ min_group_size เท่านั้น ไม่เช่นนั้นแสดง 'ข้อมูลยังไม่เพียงพอสำหรับแสดงผล'",
+    "วันที่ไม่ได้เช็กอินไม่ถูกตีความเป็นอารมณ์ปกติ (missing entries are never treated as neutral)",
+    "Mood check-in ใช้สเกล 0-4 และเลือกแท็กได้ไม่เกิน 5; ข้อมูลต้องผ่านการตรวจด้วย Zod",
+    "แบบประเมินต้องระบุว่ายังไม่ผ่านการตรวจสอบทางคลินิกและไม่ใช่การวินิจฉัยทางการแพทย์",
+    "รายงานรายเดือนและ follow-ups ทำงานตามสิทธิ์ owner/leader/member"
+  ],
+  "data_schemas": [
+    {
+      "table_name": "assessment_answers",
+      "description": "ตาราง public.assessment_answers ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "assessment_campaigns",
+      "description": "ตาราง public.assessment_campaigns ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "assessment_questions",
+      "description": "ตาราง public.assessment_questions ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "assessment_responses",
+      "description": "ตาราง public.assessment_responses ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "assessment_results",
+      "description": "ตาราง public.assessment_results ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "assessment_templates",
+      "description": "ตาราง public.assessment_templates ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "audit_logs",
+      "description": "ตาราง public.audit_logs ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "consent_records",
+      "description": "ตาราง public.consent_records ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "follow_ups",
+      "description": "ตาราง public.follow_ups ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "invitations",
+      "description": "ตาราง public.invitations ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "mood_entries",
+      "description": "ตาราง public.mood_entries ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "profiles",
+      "description": "ตาราง public.profiles ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "team_members",
+      "description": "ตาราง public.team_members ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "team_reports",
+      "description": "ตาราง public.team_reports ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "teams",
+      "description": "ตาราง public.teams ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "workspace_members",
+      "description": "ตาราง public.workspace_members ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    },
+    {
+      "table_name": "workspaces",
+      "description": "ตาราง public.workspaces ใน Supabase ดูนิยามเต็มและ RLS ที่ supabase/migrations",
+      "fields": []
+    }
+  ],
+  "api_contract": [
+    {
+      "path": "/auth/callback",
+      "method": "GET",
+      "summary": "Supabase auth callback route handler (src/app/auth/callback/route.ts)",
+      "response_body_schema": {
+        "redirect": "string"
+      }
+    }
+  ],
+  "frontend_prompt": {
+    "role": "Frontend Specialist",
+    "target_workspace_dir": "src/",
+    "instructions": "แก้เฉพาะ UI ใน src/app (pages, layout, globals.css) และ src/components ด้วย React/TypeScript/Tailwind; ห้ามแก้ src/lib, src/middleware.ts, src/app/api หรือ supabase/",
+    "files_to_produce": []
+  },
+  "backend_prompt": {
+    "role": "Backend Specialist",
+    "target_workspace_dir": "src/",
+    "instructions": "แก้ตรรกะข้อมูล ความปลอดภัย และ schema ใน src/lib, src/types, src/middleware.ts, route handlers และ supabase/migrations (เพิ่มไฟล์ migration ใหม่เท่านั้น)",
+    "files_to_produce": []
+  },
+  "qa_guidance": "เขียน unit test ด้วย Vitest ใน src/__tests__ (ไฟล์ .ts/.tsx) ทดสอบฟังก์ชันใน src/lib โดยไม่เรียก Supabase/เครือข่าย; ห้ามสร้าง *.integration.test.*; ทดสอบ validation (Zod), กติกา anonymity/min group size, ตรรกะ missing entry และ edge case ของวันที่ (Asia/Bangkok). Integration กับ Supabase จริงให้มนุษย์รันเอง",
+  "build_batches": [
+    [
+      "frontend",
+      "backend"
+    ]
+  ]
+}

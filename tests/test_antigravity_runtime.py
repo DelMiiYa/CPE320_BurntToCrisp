@@ -253,3 +253,243 @@ def test_office_bootstrap_and_provider_status_shows_antigravity(tmp_path, monkey
         codex_compat = client.get("/office-api/codex").json()
         assert codex_compat["ready"] is True
         assert "Google Antigravity" in codex_compat["message"]
+
+
+@pytest.mark.parametrize("kind", ["python", "nextjs"])
+def test_direct_edit_mode_runs_in_workspace_with_role_scoped_permissions(monkeypatch, tmp_path, kind):
+    if kind == "nextjs":
+        (tmp_path / "package.json").write_text('{"name":"app","dependencies":{"next":"15.0.0"}}', encoding="utf-8")
+        (tmp_path / "src" / "app").mkdir(parents=True)
+        (tmp_path / "src" / "app" / "page.tsx").write_text("export default function Page(){return null;}", encoding="utf-8")
+    else:
+        (tmp_path / "frontend").mkdir()
+        (tmp_path / "backend").mkdir()
+        (tmp_path / "frontend" / "index.html").write_text("<h1>Hi</h1>", encoding="utf-8")
+        (tmp_path / "backend" / "main.py").write_text("x = 1\n", encoding="utf-8")
+
+    box = SandboxManager(tmp_path, retain_artifacts=False)
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["cwd"] = kwargs.get("cwd")
+        captured["input"] = kwargs.get("input", "")
+        schema_path = Path(command[command.index("--json-schema") + 1])
+        captured["schema_in_workspace"] = box.base_dir in schema_path.resolve().parents
+        captured["schema"] = json.loads(schema_path.read_text(encoding="utf-8"))
+        payload = {
+            "status": "SUCCESS",
+            "structured_output": {"summary": "inspected workspace", "notes": []},
+        }
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    monkeypatch.delenv("AGY_DIRECT_EDIT", raising=False)
+    monkeypatch.setattr(runtime, "antigravity_binary", lambda: "/fake/agy")
+    monkeypatch.setattr(runtime.subprocess, "run", fake_run)
+
+    values = {
+        "frontend_instructions": "Update the UI",
+        "api_contract_summary": "[]",
+    }
+    bundle = runtime.run_job("frontend_specialist", "frontend_build_task", values, runtime.FileBundle, box)
+    assert bundle.summary == "inspected workspace"
+
+    cmd = captured["command"]
+    assert captured["cwd"] == str(box.base_dir.resolve())
+    assert captured["schema_in_workspace"] is False
+    assert "DirectEditSummary" in captured["schema"].get("title", "")
+    assert cmd[cmd.index("--mode") + 1] == "accept-edits"
+    assert "--dangerously-skip-permissions" not in cmd
+
+    settings = json.loads(cmd[cmd.index("--settings") + 1])
+    allow = settings["permissions"]["allow"]
+    deny = settings["permissions"]["deny"]
+    base = box.base_dir.resolve().as_posix()
+    assert "command(*)" in deny
+    assert f"read_file({base}/.env)" in deny
+    assert f"read_file({base}/.env.local)" in deny
+    if kind == "nextjs":
+        assert f"write_file({base}/src/app)" in allow
+        assert f"write_file({base}/src/components)" in allow
+        assert f"write_file({base}/src/lib)" in deny
+        assert f"write_file({base}/package.json)" in deny
+    else:
+        assert f"write_file({base}/frontend)" in allow
+        assert f"write_file({base}/backend)" in deny
+        assert f"write_file({base}/tests)" in deny
+
+
+def test_direct_edit_mode_emits_files_changed_for_authorized_edits(monkeypatch, tmp_path):
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "frontend" / "index.html").write_text("<h1>Old</h1>", encoding="utf-8")
+    (tmp_path / "frontend" / "app.js").write_text("const v = 1;\n", encoding="utf-8")
+    (tmp_path / "backend" / "main.py").write_text("app = None\n", encoding="utf-8")
+    box = SandboxManager(tmp_path, retain_artifacts=False)
+
+    monkeypatch.delenv("AGY_DIRECT_EDIT", raising=False)
+    monkeypatch.setattr(runtime, "antigravity_binary", lambda: "/fake/agy")
+
+    events_emitted = []
+    from se_team.crew.job_events import bind_job
+    import threading
+
+    stream_lines = [
+        '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"edit_file"}}\n',
+        '{"event":"result","result":{"status":"SUCCESS","structured_output":{"summary":"Updated frontend/app.js directly","notes":[]}}}\n',
+    ]
+
+    class FakeProcess:
+        def __init__(self, *args, **kwargs):
+            (tmp_path / "frontend" / "app.js").write_text("const v = 2;\n", encoding="utf-8")
+            self.stdin = SimpleNamespace(write=lambda s: None, close=lambda: None)
+            self.stdout = stream_lines
+            self.stderr = []
+            self.pid = 9999
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", FakeProcess)
+    with bind_job(lambda kind, data: events_emitted.append((kind, data)), threading.Event()):
+        bundle = runtime.run_job(
+            "frontend_specialist",
+            "frontend_build_task",
+            {"frontend_instructions": "Bump v", "api_contract_summary": "[]"},
+            runtime.FileBundle,
+            box,
+        )
+
+    assert bundle.summary == "Updated frontend/app.js directly"
+    assert bundle.files == []
+    assert bundle.edits == []
+    assert (tmp_path / "frontend" / "app.js").read_text(encoding="utf-8") == "const v = 2;\n"
+    changed_events = [data for ev, data in events_emitted if ev == "files.changed"]
+    assert len(changed_events) == 1
+    assert changed_events[0]["owner"] == "frontend"
+    assert changed_events[0]["paths"] == ["frontend/app.js"]
+
+
+def test_direct_edit_mode_rolls_back_unauthorized_cross_role_edit(monkeypatch, tmp_path):
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "frontend" / "index.html").write_text("<h1>Hi</h1>", encoding="utf-8")
+    (tmp_path / "backend" / "main.py").write_text("ORIGINAL_BACKEND = True\n", encoding="utf-8")
+    box = SandboxManager(tmp_path, retain_artifacts=False)
+
+    def fake_run(command, **kwargs):
+        # Simulate frontend attempting both an unauthorized backend edit and creating .env
+        (tmp_path / "frontend" / "index.html").write_text("<h1>Modified</h1>", encoding="utf-8")
+        (tmp_path / "backend" / "main.py").write_text("TAMPERED = True\n", encoding="utf-8")
+        (tmp_path / ".env").write_text("SECRET=leak\n", encoding="utf-8")
+        payload = {
+            "status": "SUCCESS",
+            "structured_output": {"summary": "edited files", "notes": []},
+        }
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    monkeypatch.delenv("AGY_DIRECT_EDIT", raising=False)
+    monkeypatch.setattr(runtime, "antigravity_binary", lambda: "/fake/agy")
+    monkeypatch.setattr(runtime.subprocess, "run", fake_run)
+
+    with pytest.raises(ValueError, match="frontend agent cannot modify"):
+        runtime.run_job(
+            "frontend_specialist",
+            "frontend_build_task",
+            {"frontend_instructions": "Update UI", "api_contract_summary": "[]"},
+            runtime.FileBundle,
+            box,
+        )
+
+    assert (tmp_path / "backend" / "main.py").read_text(encoding="utf-8") == "ORIGINAL_BACKEND = True\n"
+    assert (tmp_path / "frontend" / "index.html").read_text(encoding="utf-8") == "<h1>Hi</h1>"
+    assert not (tmp_path / ".env").exists()
+
+
+def test_direct_edit_mode_can_be_disabled_via_env(monkeypatch, tmp_path):
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "frontend" / "index.html").write_text("<h1>Hi</h1>", encoding="utf-8")
+    (tmp_path / "backend" / "main.py").write_text("x = 1\n", encoding="utf-8")
+    box = SandboxManager(tmp_path, retain_artifacts=False)
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["cwd"] = kwargs.get("cwd")
+        payload = {
+            "status": "SUCCESS",
+            "structured_output": {
+                "summary": "legacy json bundle",
+                "files": [],
+                "edits": [],
+                "deleted_files": [],
+                "need_files": [],
+            },
+        }
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    monkeypatch.setenv("AGY_DIRECT_EDIT", "0")
+    monkeypatch.setattr(runtime, "antigravity_binary", lambda: "/fake/agy")
+    monkeypatch.setattr(runtime.subprocess, "run", fake_run)
+
+    bundle = runtime.run_job(
+        "frontend_specialist",
+        "frontend_build_task",
+        {"frontend_instructions": "Update UI", "api_contract_summary": "[]"},
+        runtime.FileBundle,
+        box,
+    )
+    assert bundle.summary == "legacy json bundle"
+    assert "--mode" not in captured["command"]
+    assert captured["cwd"] != str(box.base_dir.resolve())
+    settings = json.loads(captured["command"][captured["command"].index("--settings") + 1])
+    assert "read_file(*)" in settings["permissions"]["deny"]
+    assert "write_file(*)" in settings["permissions"]["deny"]
+
+
+def test_stream_process_emits_tool_detail_for_direct_edits(monkeypatch, tmp_path):
+    stream_lines = [
+        json.dumps({
+            "event": "step_update",
+            "step_update": {
+                "step_index": 1,
+                "state": "ACTIVE",
+                "step_type": "tool",
+                "tool_name": "edit_file",
+            },
+        }) + "\n",
+        json.dumps({
+            "event": "result",
+            "result": {"status": "SUCCESS", "structured_output": {"ok": True}},
+        }) + "\n",
+    ]
+
+    class FakeProcess:
+        pid = 999998
+        stdin = SimpleNamespace(write=lambda s: None, close=lambda: None)
+        stdout = stream_lines
+        stderr = []
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", lambda *a, **k: FakeProcess())
+    events = []
+    import threading
+    from se_team.crew.job_events import bind_job
+
+    with bind_job(lambda kind, data: events.append((kind, data)), threading.Event()):
+        res = runtime._stream_process(["agy"], "prompt", 10, str(tmp_path))
+
+    assert res["result"]["status"] == "SUCCESS"
+    tool_events = [data for ev, data in events if ev == "agent.progress" and data.get("phase") == "tool.active"]
+    assert len(tool_events) == 1
+    assert tool_events[0]["item_type"] == "edit_file"
+    assert "แก้ไขไฟล์" in tool_events[0]["detail"]

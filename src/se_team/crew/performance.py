@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from se_team.crew.job_events import check_cancelled, emit
 from se_team.models import SpecPackage
+from se_team.tools import profile
 
 SOURCE_SUFFIXES = {'.py', '.js', '.css', '.html', '.json', '.md', '.txt', '.svg'}
 MAX_CONTEXT_CHARS = 65000
@@ -78,11 +79,9 @@ def source_scope(paths):
 
 def source_map(sandbox) -> dict[str, str]:
     result = {}
+    kind = profile.detect(sandbox.base_dir)
     for name in sorted(sandbox.list_files()):
-        p = Path(name)
-        if p.parts[0] not in {'frontend', 'backend', 'tests'} or p.suffix not in SOURCE_SUFFIXES:
-            continue
-        if any(part.startswith('.') or part == '__pycache__' for part in p.parts):
+        if not profile.is_source(kind, name) or Path(name).suffix not in SOURCE_SUFFIXES | profile.suffixes(kind):
             continue
         target = sandbox.validate_path(name)
         if target.is_file() and not (sandbox.base_dir / name).is_symlink() and target.stat().st_size <= 500000:
@@ -100,10 +99,11 @@ def source_context(sandbox, role=None, task=None) -> str:
         return dumps({'inventory': inventory, 'files': []})
     requested = _scope.get()
     if requested is None:
+        kind = profile.detect(sandbox.base_dir)
         owner = {'frontend_specialist': 'frontend', 'backend_specialist': 'backend', 'qa_verifier': 'tests'}.get(role)
-        requested = [p for p in sources if p.startswith(owner + '/')]
+        requested = [p for p in sources if profile.owner_of(kind, p) == owner]
         if role == 'qa_verifier':
-            requested = [p for p in sources if p.startswith('backend/') and not Path(p).name.startswith('test_')] + requested
+            requested = [p for p in sources if profile.owner_of(kind, p) == 'backend' and not Path(p).name.startswith('test_')] + requested
     selected, omitted, size = [], [], 0
     for name in dict.fromkeys(requested):
         if name not in sources:
@@ -148,19 +148,31 @@ def resolve_edit_plan(previous, decision: EditDecision):
     from se_team.crew.codex_runtime import SupervisorDecision
     if decision.action == 'reply':
         return SupervisorDecision(message=decision.message, action='reply')
-    owners = [w.owner for w in decision.work_orders]
-    if not owners or len(set(owners)) != len(owners) or ('qa' in owners and len(owners) > 1):
-        raise ValueError('Assign each specialist once; QA alone requests verification')
-    spec = previous.model_copy(deep=True)
+    if not decision.work_orders:
+        raise ValueError('A build plan must include at least one specialist work order')
+    # Builders run first; the host always runs QA afterwards. Keep all instructions
+    # even when a provider includes QA in the plan or splits a role across orders.
+    grouped = {}
     for work in decision.work_orders:
-        if work.owner != 'qa':
-            prompt = getattr(spec, f'{work.owner}_prompt')
-            prompt.instructions = work.instructions
-            prompt.files_to_produce = work.files
+        grouped.setdefault(work.owner, []).append(work)
+    owners = [owner for owner in grouped if owner != 'qa'] or ['qa']
+    spec = previous.model_copy(deep=True)
+    for owner, orders in grouped.items():
+        instructions = '\n\n'.join(dict.fromkeys(work.instructions for work in orders))
+        files = list(dict.fromkeys(path for work in orders for path in work.files))
+        if owner == 'qa':
+            guidance = 'Current verification instructions:\n' + instructions
+            if files:
+                guidance += '\nFiles to verify: ' + dumps(files)
+            spec.qa_guidance = guidance + '\n\n' + spec.qa_guidance
+        else:
+            prompt = getattr(spec, f'{owner}_prompt')
+            prompt.instructions = instructions
+            prompt.files_to_produce = files
     spec.acceptance_criteria = list(dict.fromkeys(spec.acceptance_criteria + decision.acceptance_additions))
     # Existing contracts/data remain exact; a contract change is handled by full planning.
     return SupervisorDecision(message=decision.message, action='build', spec=spec, target_agents=owners,
-                              verification='full' if decision.acceptance_additions else decision.verification)
+                              verification='full' if decision.acceptance_additions or 'qa' in grouped else decision.verification)
 
 
 def apply_bundle(bundle: FileBundle, owner: str, sandbox) -> None:
@@ -168,18 +180,18 @@ def apply_bundle(bundle: FileBundle, owner: str, sandbox) -> None:
     if bundle.need_files:
         raise ValueError('A source request must be resolved before applying changes')
     staged, original, seen = {}, {}, set()
+    kind = profile.detect(sandbox.base_dir)
 
     def validate(name):
         p = Path(name)
         target = sandbox.validate_path(p)
-        if p.is_absolute() or '..' in p.parts or len(p.parts) < 2 or p.parts[0] != owner or any(x.startswith('.') for x in p.parts):
+        if (p.is_absolute() or '..' in p.parts or len(p.parts) < 2 or profile.owner_of(kind, p) != owner
+                or any(x.startswith('.') or x == 'node_modules' for x in p.parts)):
             raise ValueError(f'{owner} agent cannot write {name!r}')
-        try:
-            target.relative_to(sandbox.base_dir / owner)
-        except ValueError:
+        if profile.owner_of(kind, target.relative_to(sandbox.base_dir)) != owner:
             raise ValueError(f'{owner} agent cannot write through a cross-role symbolic link: {name}')
-        if owner == 'tests' and (p.suffix != '.py' or p.name == 'conftest.py'):
-            raise ValueError('QA may propose Python test files, not pytest configuration overrides')
+        if owner == 'tests':
+            profile.check_test_proposal(kind, p)
         return target
 
     for file in bundle.files:

@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional, Type
 from pydantic import BaseModel, Field
 from crewai.tools import BaseTool
 
+from se_team.tools import profile
+
 
 class SandboxManager:
     """Manages sandboxed filesystem and test operations strictly within a base directory."""
@@ -94,10 +96,13 @@ class SandboxManager:
         Executes pytest strictly inside the sandboxed workspace without arbitrary shell access.
         Optionally writes test_code to a test file before running.
         """
+        nextjs = profile.detect(self.base_dir) == profile.NEXTJS
         if test_code:
-            target_test_file = test_path or "tests/test_backend.py"
+            target_test_file = test_path or ("src/__tests__/qa.test.ts" if nextjs else "tests/test_backend.py")
             self.write_file(target_test_file, test_code)
             test_path = target_test_file
+        if nextjs:
+            return self._run_vitest(test_path, timeout)
 
         cmd = [sys.executable, "-m", "pytest", "-v", "--tb=short"]
         if not self.retain_artifacts:
@@ -167,6 +172,46 @@ class SandboxManager:
                 "stderr": str(exc),
                 "output": f"ERROR: Failed to run pytest: {exc}",
             }
+
+
+    def _run_vitest(self, test_path: Optional[str], timeout: int) -> Dict[str, Any]:
+        """Unit tests only: live-Supabase integration tests and all secrets are kept out."""
+        counts = {"tests_executed": 0, "tests_passed": 0, "tests_failed": 0}
+        vitest = self.base_dir / "node_modules" / ".bin" / "vitest"
+        if not vitest.is_file():
+            message = "ERROR: Vitest is not installed in the website folder. Run `npm ci` there first."
+            return {**counts, "exit_code": -1, "passed": False, "stdout": "", "stderr": message, "output": message}
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith(("SUPABASE", "NEXT_PUBLIC_SUPABASE"))
+               and not any(x in k.upper() for x in ("SECRET", "TOKEN", "PASSWORD", "API_KEY", "SERVICE_ROLE"))}
+        env.update({"CI": "1", "NODE_ENV": "test", "NO_COLOR": "1", "NEXT_TELEMETRY_DISABLED": "1"})
+        try:
+            with tempfile.TemporaryDirectory(prefix="se-vitest-") as tmp:
+                junit_path = Path(tmp) / "results.xml"
+                cmd = [str(vitest), "run", "--reporter=default", "--reporter=junit",
+                       f"--outputFile.junit={junit_path}",
+                       "--exclude", "**/node_modules/**", "--exclude", "**/*.integration.test.*"]
+                if test_path and test_path.startswith("src/"):
+                    cmd.append(self.validate_path(test_path).relative_to(self.base_dir).as_posix())
+                proc = subprocess.run(cmd, cwd=str(self.base_dir), env=env, capture_output=True, text=True,
+                                      encoding="utf-8", timeout=timeout, check=False)
+                if junit_path.exists():
+                    cases = ET.parse(junit_path).getroot().findall(".//testcase")
+                    failures = sum(c.find("failure") is not None or c.find("error") is not None for c in cases)
+                    skipped = sum(c.find("skipped") is not None for c in cases)
+                    counts = {"tests_executed": len(cases) - skipped,
+                              "tests_passed": len(cases) - skipped - failures, "tests_failed": failures}
+            return {**counts, "command": cmd, "exit_code": proc.returncode,
+                    "passed": proc.returncode == 0 and counts["tests_executed"] > 0,
+                    "stdout": proc.stdout, "stderr": proc.stderr,
+                    "output": proc.stdout + ("\nSTDERR:\n" + proc.stderr if proc.stderr else "")}
+        except subprocess.TimeoutExpired as exc:
+            return {**counts, "exit_code": -1, "passed": False, "stdout": exc.stdout or "",
+                    "stderr": f"Vitest execution timed out after {timeout} seconds",
+                    "output": f"ERROR: Vitest execution timed out after {timeout} seconds"}
+        except Exception as exc:
+            return {**counts, "exit_code": -1, "passed": False, "stdout": "", "stderr": str(exc),
+                    "output": f"ERROR: Failed to run Vitest: {exc}"}
 
 
 # --- Pydantic Tool Input Schemas ---
